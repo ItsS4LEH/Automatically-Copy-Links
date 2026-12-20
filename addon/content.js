@@ -29,21 +29,7 @@ chrome.storage.local.get("isMonitoring", (data) => {
     ".svg",
   ];
 
-  const blockedHosts = [
-    "doubleclick.net",
-    "adobedtm.com",
-    "quantummetric.com",
-    "go-mpulse.net",
-    "facebook.net",
-    "bing.com",
-    "invocacdn.com",
-    "rezync.com",
-    "oracleinfinity.io",
-    "decibelinsight.net",
-    "medallia.com",
-    "verint-cdn.com",
-    "flashtalking.com",
-  ];
+  const blockedHosts = ["facebook.net", "facebook.com", "x.com", "bing.com"];
 
   function isBlockedAsset(urlStr) {
     if (blockedExtensions.some((ext) => hasExtension(urlStr, ext))) return true;
@@ -59,6 +45,30 @@ chrome.storage.local.get("isMonitoring", (data) => {
     if (arr[arr.length - 1] !== item) {
       arr.push(item);
     }
+  }
+
+  let saveQueue = Promise.resolve();
+  function saveMergedLinks(newLinks) {
+    saveQueue = saveQueue.then(
+      () =>
+        new Promise((resolve) => {
+          chrome.storage.local.get("collectedLinks", (storageData) => {
+            const storedLinks = Array.isArray(storageData.collectedLinks)
+              ? storageData.collectedLinks
+              : [];
+            const seen = new Set(storedLinks);
+
+            newLinks.forEach((link) => {
+              if (!seen.has(link)) {
+                seen.add(link);
+                storedLinks.push(link);
+              }
+            });
+
+            chrome.storage.local.set({ collectedLinks: storedLinks }, resolve);
+          });
+        })
+    );
   }
 
   function extractGoogleResults() {
@@ -133,7 +143,8 @@ chrome.storage.local.get("isMonitoring", (data) => {
             href.startsWith("tel:") ||
             href.startsWith("javascript:") ||
             href.startsWith("data:image") ||
-            href.startsWith("moz-extension:")
+            href.startsWith("moz-extension:") ||
+            href.startsWith("chrome-extension:")
           ) {
             return;
           }
@@ -159,6 +170,7 @@ chrome.storage.local.get("isMonitoring", (data) => {
             !href.startsWith("javascript:") &&
             !href.startsWith("data:image") &&
             !href.startsWith("moz-extension:") &&
+            !href.startsWith("chrome-extension:") &&
             !href.includes(".gstatic") &&
             !isBlockedAsset(href)
           ) {
@@ -169,31 +181,27 @@ chrome.storage.local.get("isMonitoring", (data) => {
     });
 
     if (links.length > 0) {
-      if (isGoogleSearch) {
-        chrome.storage.local.set({ collectedLinks: links });
-        return;
-      }
-
-      chrome.storage.local.get("collectedLinks", (data) => {
-        const storedLinks = data.collectedLinks || [];
-        links.forEach((link) => pushIfNotConsecutive(storedLinks, link));
-        chrome.storage.local.set({ collectedLinks: storedLinks });
-      });
+      saveMergedLinks(links);
     }
   }
 
-  if (document.readyState === "loading") {
-    document.addEventListener("DOMContentLoaded", extractLinks);
-  } else {
+  let observerTimer = null;
+  function startObserver() {
     extractLinks();
+    const target = document.body || document.documentElement;
+    if (!target) return;
+    const observer = new MutationObserver(() => {
+      clearTimeout(observerTimer);
+      observerTimer = setTimeout(extractLinks, 150);
+    });
+    observer.observe(target, { childList: true, subtree: true });
   }
 
-  let observerTimer = null;
-  const observer = new MutationObserver(() => {
-    clearTimeout(observerTimer);
-    observerTimer = setTimeout(extractLinks, 150);
-  });
-  if (document.body) {
-    observer.observe(document.body, { childList: true, subtree: true });
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", startObserver, {
+      once: true,
+    });
+  } else {
+    startObserver();
   }
 });
